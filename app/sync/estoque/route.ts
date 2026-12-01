@@ -17,7 +17,7 @@ export async function GET() {
       CodigoCliente: 30,
       User: 1297,
       endereco: null,
-      codigoDeposito: [96, 156].join(","),
+      codigoDeposito: [96, 156, 229].join(","),
       seller: null,
       produto: null,
       codigoPedido: null,
