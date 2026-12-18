@@ -7,7 +7,20 @@ export async function getTokenNoLocal() {
   const response = await fetch("https://api.pdahub.com.br/api/Autenticacao", {
     headers: {
       accept: "application/json, text/plain, */*",
+      "accept-encoding": "gzip, deflate, br, zstd",
+      "accept-language": "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7",
       "content-type": "application/json",
+      origin: "https://admin.pdahub.com.br",
+      priority: "u=1, i",
+      referer: "https://admin.pdahub.com.br/",
+      "sec-ch-ua": '"Google Chrome";v="159", "Not/A)Brand";v="8", "Chromium";v="159"',
+      "sec-ch-ua-mobile": "?0",
+      "sec-ch-ua-platform": '"Windows"',
+      "sec-fetch-dest": "empty",
+      "sec-fetch-mode": "cors",
+      "sec-fetch-site": "cross-site",
+      "user-agent":
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36",
     },
     body: JSON.stringify({ Login: "arthur.bufalo" }),
     method: "POST",
