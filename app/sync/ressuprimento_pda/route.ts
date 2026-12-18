@@ -30,60 +30,89 @@ const RessuprimentoSchema = z.object({
   quantidadeEndereco: z.number(),
 });
 
-const ItensPropostaSchema = z.strictObject({
-  codigoItemProposta: z.int(),
-  nomeProduto: z.string(),
-  partNumberProduto: z.string(),
-  quantidadeItemProposta: z.number(),
-  liquidoUnitario: z.number(),
-  liquidoTotal: z.number(),
-  statusItemProposta: z.int(),
-  itemVendaPerdida: z.int().optional(),
-});
+class PdaRequestError extends Error {}
+
+async function fetchPda<T>(url: string, init: RequestInit, schema: z.ZodType<T>) {
+  try {
+    const response = await fetch(url, {
+      ...init,
+      signal: AbortSignal.timeout(30_000),
+    });
+
+    if (!response.ok) {
+      throw new PdaRequestError(`PDA request failed with status ${response.status}`);
+    }
+
+    const payload: unknown = await response.json();
+    const parsed = await schema.safeParseAsync(payload);
+    if (!parsed.success) {
+      throw new PdaRequestError("PDA returned data in an unexpected format");
+    }
+    return parsed.data;
+  } catch (error) {
+    if (error instanceof PdaRequestError) throw error;
+    throw new PdaRequestError(
+      `PDA request failed${error instanceof Error ? ` (${error.name})` : ""}`,
+    );
+  }
+}
 
 export async function GET() {
-  const authorization = await getTokenNoLocal();
-  return fetch("https://api.pdahub.com.br/api/Relatorio/Pedido", {
-    headers: {
-      accept: "application/json, text/plain, */*",
-      "accept-language": "pt-BR,pt;q=0.9",
-      authorization,
-      "cache-control": "no-cache",
-      "content-type": "application/json",
-      pragma: "no-cache",
-      priority: "u=1, i",
-    },
-    referrer: "https://wms.pdahub.com.br/",
-    body: JSON.stringify({
-      CodigoStatus: "9",
-      CodigoCliente: 30,
-      codigoEcCliente: null,
-      CodigoPedido: null,
-      codigoTransportadora: null,
-      notaFiscal: null,
-      tipoPedido: null,
-      inicio: new Date(Date.now() - 43_200 * 60_000).toISOString().substring(0, 10),
-      //                            ^        ^
-      //                            |        L 60 minutos em ms
-      //                            L 1 mes em minutos
-      fim: new Date().toISOString().substring(0, 10),
-      periodo: null,
-      user: 1297,
-      filial: null,
-      pedidoEcom: null,
-      marketplace: null,
-      dataEntrega: null,
-      codigoMarca: null,
-      observacao: null,
-    }),
-    method: "PATCH",
-  })
-    .then((r) => r.json())
-    .then(PedidoSchema.array().parseAsync)
-    .then((pedidos) =>
-      Promise.all(
-        pedidos.map((pedido) =>
-          fetch("https://api.pdahub.com.br/api/Relatorio/Ressuprimento", {
+  try {
+    let authorization: string;
+    try {
+      authorization = await getTokenNoLocal();
+    } catch (error) {
+      throw new PdaRequestError(
+        `PDA authentication failed${error instanceof Error ? ` (${error.name})` : ""}`,
+      );
+    }
+
+    const pedidos = await fetchPda(
+      "https://api.pdahub.com.br/api/Relatorio/Pedido",
+      {
+        headers: {
+          accept: "application/json, text/plain, */*",
+          "accept-language": "pt-BR,pt;q=0.9",
+          authorization,
+          "cache-control": "no-cache",
+          "content-type": "application/json",
+          pragma: "no-cache",
+          priority: "u=1, i",
+        },
+        referrer: "https://wms.pdahub.com.br/",
+        body: JSON.stringify({
+          CodigoStatus: "9",
+          CodigoCliente: 30,
+          codigoEcCliente: null,
+          CodigoPedido: null,
+          codigoTransportadora: null,
+          notaFiscal: null,
+          tipoPedido: null,
+          inicio: new Date(Date.now() - 43_200 * 60_000).toISOString().substring(0, 10),
+          //                            ^        ^
+          //                            |        L 60 minutos em ms
+          //                            L 1 mes em minutos
+          fim: new Date().toISOString().substring(0, 10),
+          periodo: null,
+          user: 1297,
+          filial: null,
+          pedidoEcom: null,
+          marketplace: null,
+          dataEntrega: null,
+          codigoMarca: null,
+          observacao: null,
+        }),
+        method: "PATCH",
+      },
+      PedidoSchema.array(),
+    );
+
+    const pedidosComItens = await Promise.all(
+      pedidos.map((pedido) =>
+        fetchPda(
+          "https://api.pdahub.com.br/api/Relatorio/Ressuprimento",
+          {
             headers: {
               accept: "application/json, text/plain, */*",
               "accept-language": "pt-BR,pt;q=0.9",
@@ -109,44 +138,24 @@ export async function GET() {
               dataFim: null,
             }),
             method: "PATCH",
-          })
-            .then((r) => r.json())
-            .then(RessuprimentoSchema.array().parseAsync)
-            .then((itens) => ({ ...pedido, itens }))
-            // .then((pedido) =>
-            //   fetch(
-            //     `https://api-erp.rainhadassete.com.br/api/expedicao/itens-proposta/${pedido.codigoPedido}`,
-            //     {
-            //       headers: {
-            //         accept: "application/json, text/plain, */*",
-            //         "accept-language": "pt-BR,pt;q=0.9",
-            //         "cache-control": "no-cache",
-            //         pragma: "no-cache",
-            //         priority: "u=1, i",
-            //       },
-            //       referrer: "https://rainhaerp.rainhadassete.com.br/",
-            //       body: null,
-            //       method: "GET",
-            //     },
-            //   )
-            //     .then((r) => r.json())
-            //     .then(ItensPropostaSchema.array().parseAsync)
-            //     .then((itens) => ({
-            //       ...pedido,
-            //       itens: pedido.itens.map((item) => ({
-            //         ...item,
-            //         quantidadeTotal: itens
-            //           .filter(
-            //             (item_) =>
-            //               item_.itemVendaPerdida == null &&
-            //               item_.partNumberProduto === item.produto,
-            //           )
-            //           .reduce((cum, a) => cum + a.quantidadeItemProposta, 0),
-            //       })),
-            //     })),
-            // ),
+          },
+          RessuprimentoSchema.array(),
         ),
       ),
-    )
-    .then(Response.json).catch(console.log);
+    );
+
+    return Response.json(pedidosComItens);
+  } catch (error) {
+    const isUpstreamError = error instanceof PdaRequestError;
+    const reason = error instanceof Error ? error.message : "Unknown error";
+    console.error("[sync/ressuprimento_pda] Failed to retrieve PDA data:", reason);
+    return Response.json(
+      {
+        error: isUpstreamError
+          ? "Unable to retrieve replenishment data"
+          : "Internal server error",
+      },
+      { status: isUpstreamError ? 502 : 500 },
+    );
+  }
 }
