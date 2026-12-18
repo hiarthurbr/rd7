@@ -30,31 +30,95 @@ const RessuprimentoSchema = z.object({
   quantidadeEndereco: z.number(),
 });
 
-class PdaRequestError extends Error {}
+class PdaRequestError extends Error {
+  constructor(
+    message: string,
+    readonly details: Record<string, unknown> = {},
+  ) {
+    super(message);
+    this.name = "PdaRequestError";
+  }
+}
 
-async function fetchPda<T>(url: string, init: RequestInit, schema: z.ZodType<T>) {
+function describeError(error: unknown) {
+  if (error instanceof z.ZodError) {
+    return {
+      name: error.name,
+      message: error.message,
+      issues: error.issues,
+    };
+  }
+
+  if (error instanceof Error) {
+    return { name: error.name, message: error.message };
+  }
+
+  return { name: "UnknownError", message: String(error) };
+}
+
+async function fetchPda<T>(
+  url: string,
+  init: RequestInit,
+  schema: z.ZodType<T>,
+  operation: string,
+) {
+  const context = {
+    operation,
+    endpoint: url,
+    method: init.method ?? "GET",
+  };
+  let response: Response;
   try {
-    const response = await fetch(url, {
+    response = await fetch(url, {
       ...init,
       signal: AbortSignal.timeout(30_000),
     });
-
-    if (!response.ok) {
-      throw new PdaRequestError(`PDA request failed with status ${response.status}`);
-    }
-
-    const payload: unknown = await response.json();
-    const parsed = await schema.safeParseAsync(payload);
-    if (!parsed.success) {
-      throw new PdaRequestError("PDA returned data in an unexpected format");
-    }
-    return parsed.data;
   } catch (error) {
-    if (error instanceof PdaRequestError) throw error;
-    throw new PdaRequestError(
-      `PDA request failed${error instanceof Error ? ` (${error.name})` : ""}`,
-    );
+    throw new PdaRequestError("PDA request could not be completed", {
+      ...context,
+      cause: describeError(error),
+    });
   }
+
+  if (!response.ok) {
+    let responseBody: string | undefined;
+    let responseBodyReadError: ReturnType<typeof describeError> | undefined;
+    try {
+      responseBody = await response.text();
+    } catch (error) {
+      responseBodyReadError = describeError(error);
+    }
+
+    throw new PdaRequestError("PDA returned an unsuccessful response", {
+      ...context,
+      status: response.status,
+      statusText: response.statusText,
+      responseBody: responseBody?.slice(0, 4000),
+      responseBodyTruncated: (responseBody?.length ?? 0) > 4000,
+      ...(responseBodyReadError ? { responseBodyReadError } : {}),
+    });
+  }
+
+  let payload: unknown;
+  try {
+    payload = await response.json();
+  } catch (error) {
+    throw new PdaRequestError("PDA response was not valid JSON", {
+      ...context,
+      status: response.status,
+      cause: describeError(error),
+    });
+  }
+
+  const parsed = await schema.safeParseAsync(payload);
+  if (!parsed.success) {
+    throw new PdaRequestError("PDA response did not match the expected format", {
+      ...context,
+      status: response.status,
+      issues: parsed.error.issues,
+    });
+  }
+  return parsed.data;
 }
 
 export async function GET() {
@@ -63,9 +127,12 @@ export async function GET() {
     try {
       authorization = await getTokenNoLocal();
     } catch (error) {
-      throw new PdaRequestError(
-        `PDA authentication failed${error instanceof Error ? ` (${error.name})` : ""}`,
-      );
+      throw new PdaRequestError("PDA authentication failed", {
+        operation: "authentication",
+        endpoint: "https://api.pdahub.com.br/api/Autenticacao",
+        method: "POST",
+        cause: describeError(error),
+      });
     }
 
     const pedidos = await fetchPda(
@@ -106,6 +173,7 @@ export async function GET() {
         method: "PATCH",
       },
       PedidoSchema.array(),
+      "fetch orders",
     );
 
     const pedidosComItens = await Promise.all(
@@ -140,6 +208,7 @@ export async function GET() {
             method: "PATCH",
           },
           RessuprimentoSchema.array(),
+          `fetch replenishment for order ${pedido.codigoPedido}`,
         ),
       ),
     );
@@ -147,13 +216,20 @@ export async function GET() {
     return Response.json(pedidosComItens);
   } catch (error) {
     const isUpstreamError = error instanceof PdaRequestError;
-    const reason = error instanceof Error ? error.message : "Unknown error";
-    console.error("[sync/ressuprimento_pda] Failed to retrieve PDA data:", reason);
+    const details =
+      error instanceof PdaRequestError
+        ? error.details
+        : { cause: describeError(error) };
+    const message = error instanceof Error ? error.message : String(error);
+    console.error("[sync/ressuprimento_pda] Failed to retrieve PDA data:", {
+      message,
+      details,
+    });
     return Response.json(
       {
-        error: isUpstreamError
-          ? "Unable to retrieve replenishment data"
-          : "Internal server error",
+        error: message,
+        name: error instanceof Error ? error.name : "UnknownError",
+        details,
       },
       { status: isUpstreamError ? 502 : 500 },
     );

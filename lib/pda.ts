@@ -4,17 +4,39 @@ import { dashboard_data_schema, type status_pedido_pda_enum, token_schema } from
 const TOKEN_KEY = "PDA:TOKEN";
 
 export async function getTokenNoLocal() {
-  return fetch("https://api.pdahub.com.br/api/Autenticacao", {
+  const response = await fetch("https://api.pdahub.com.br/api/Autenticacao", {
     headers: {
       accept: "application/json, text/plain, */*",
       "content-type": "application/json",
     },
     body: JSON.stringify({ Login: "arthur.bufalo" }),
     method: "POST",
-  })
-    .then((r) => r.json())
-    .then(token_schema.parseAsync)
-    .then((token) => `Bearer ${token.accessToken}` as const);
+  });
+
+  if (!response.ok) {
+    let responseBody: string;
+    try {
+      responseBody = await response.text();
+    } catch (error) {
+      const cause =
+        error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+      throw new Error(
+        `PDA authentication request failed with status ${response.status} ${response.statusText}; unable to read response body: ${cause}`,
+      );
+    }
+
+    const truncated = responseBody.length > 4000;
+    responseBody = responseBody.slice(0, 4000);
+    throw new Error(
+      `PDA authentication request failed with status ${response.status} ${response.statusText}${
+        truncated ? " (response body truncated to 4000 characters)" : ""
+      }: ${responseBody}`,
+    );
+  }
+
+  const payload: unknown = await response.json();
+  const token = await token_schema.parseAsync(payload);
+  return `Bearer ${token.accessToken}` as const;
 }
 
 export async function getToken() {
